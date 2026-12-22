@@ -2,13 +2,20 @@
 from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from bson import ObjectId
 from pymongo import ReturnDocument
-from jose import jwt
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
 import qrcode
 import io
 import secrets
+import hashlib
+import hmac
+import smtplib
+import asyncio
+
+from email.message import EmailMessage
 
 from .config import settings
 from .database import db, client, ensure_indexes
@@ -18,7 +25,10 @@ from .schemas import (
     ParkingIn,
     SlotIn,
     BookingIn,
-    DecisionIn
+    DecisionIn,
+    ForgotPasswordIn,
+    VerifyResetOTPIn,
+    ResetPasswordIn
 )
 from .security import (
     hash_password,
@@ -29,7 +39,7 @@ from .security import (
 )
 
 
-app = FastAPI(title="EasyPark API", version="1.2.0")
+app = FastAPI(title="EasyPark API", version="1.4.0")
 
 
 # --------------------------------------------------
@@ -38,7 +48,11 @@ app = FastAPI(title="EasyPark API", version="1.2.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.frontend_origin],
+    allow_origins=[
+        settings.frontend_origin,
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"]
@@ -97,6 +111,77 @@ def oid(value):
     return ObjectId(value)
 
 
+def make_utc_aware(value):
+    """
+    Convert MongoDB datetime values into timezone-aware UTC.
+
+    Motor may return naive datetime values by default.
+    This helper prevents naive/aware datetime comparison errors.
+    """
+
+    if value is None:
+        return None
+
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+
+    return value.astimezone(timezone.utc)
+
+
+# --------------------------------------------------
+# PASSWORD RESET EMAIL HELPER
+# --------------------------------------------------
+
+def send_reset_otp_email(email: str, otp: str):
+
+    message = EmailMessage()
+
+    message["Subject"] = "EasyPark - Password Reset OTP"
+    message["From"] = settings.smtp_from or settings.smtp_user
+    message["To"] = email
+
+    message.set_content(
+        f"""
+Hello,
+
+We received a request to reset your EasyPark password.
+
+Your verification OTP is: {otp}
+
+This OTP expires in 5 minutes.
+
+If you did not request this password reset, please ignore this email.
+
+Regards,
+EasyPark Team
+"""
+    )
+
+    with smtplib.SMTP(
+        settings.smtp_host,
+        settings.smtp_port,
+        timeout=20
+    ) as server:
+
+        server.starttls()
+
+        server.login(
+            settings.smtp_user,
+            settings.smtp_password
+        )
+
+        server.send_message(message)
+
+
+def hash_reset_value(value: str) -> str:
+
+    return hmac.new(
+        settings.jwt_secret.encode(),
+        value.encode(),
+        hashlib.sha256
+    ).hexdigest()
+
+
 # --------------------------------------------------
 # STARTUP AND SHUTDOWN
 # --------------------------------------------------
@@ -109,6 +194,7 @@ async def startup():
     if not await db.users.find_one({
         "email": settings.admin_email.lower()
     }):
+
         await db.users.insert_one({
             "name": "Administrator",
             "email": settings.admin_email.lower(),
@@ -122,6 +208,7 @@ async def startup():
 
 @app.on_event("shutdown")
 async def shutdown():
+
     client.close()
 
 
@@ -131,6 +218,7 @@ async def shutdown():
 
 @app.get("/")
 async def root():
+
     return {
         "name": "EasyPark API",
         "docs": "/docs"
@@ -139,6 +227,7 @@ async def root():
 
 @app.get("/api/health")
 async def health():
+
     await db.command("ping")
 
     return {
@@ -148,7 +237,7 @@ async def health():
 
 
 # --------------------------------------------------
-# AUTHENTICATION
+# AUTHENTICATION - REGISTER
 # --------------------------------------------------
 
 @app.post("/api/auth/register")
@@ -157,6 +246,7 @@ async def register(data: RegisterIn):
     email = data.email.lower()
 
     if await db.users.find_one({"email": email}):
+
         raise HTTPException(
             409,
             "Email already registered"
@@ -187,6 +277,10 @@ async def register(data: RegisterIn):
     }
 
 
+# --------------------------------------------------
+# AUTHENTICATION - LOGIN
+# --------------------------------------------------
+
 @app.post("/api/auth/login")
 async def login(data: LoginIn):
 
@@ -194,10 +288,15 @@ async def login(data: LoginIn):
         "email": data.email.lower()
     })
 
-    if not user or not verify_password(
-        data.password,
-        user["password_hash"]
+    if (
+        not user
+        or not user.get("password_hash")
+        or not verify_password(
+            data.password,
+            user["password_hash"]
+        )
     ):
+
         raise HTTPException(
             401,
             "Incorrect email or password"
@@ -218,6 +317,172 @@ async def login(data: LoginIn):
     }
 
 
+# --------------------------------------------------
+# AUTHENTICATION - GOOGLE LOGIN
+# --------------------------------------------------
+
+@app.post("/api/auth/google")
+async def google_login(payload: dict):
+
+    credential = payload.get("credential")
+
+    if not credential or not isinstance(credential, str):
+        raise HTTPException(
+            400,
+            "Google credential is required."
+        )
+
+    if not settings.google_client_id:
+        raise HTTPException(
+            503,
+            "Google authentication is not configured."
+        )
+
+    # Verify Google ID token.
+    try:
+        google_user = id_token.verify_oauth2_token(
+            credential,
+            google_requests.Request(),
+            settings.google_client_id
+        )
+
+    except ValueError:
+        raise HTTPException(
+            401,
+            "Invalid Google authentication token."
+        )
+
+    # Verify the Google email.
+    email = google_user.get("email", "").lower()
+
+    if (
+        not email
+        or google_user.get("email_verified") is not True
+    ):
+        raise HTTPException(
+            401,
+            "Google email is not verified."
+        )
+
+    google_sub = google_user.get("sub")
+
+    if not google_sub:
+        raise HTTPException(
+            401,
+            "Invalid Google account."
+        )
+
+    # Find existing EasyPark account.
+    user = await db.users.find_one({
+        "email": email
+    })
+
+    if user:
+
+        # Prevent linking a different Google account.
+        existing_google_sub = user.get("google_sub")
+
+        if (
+            existing_google_sub
+            and existing_google_sub != google_sub
+        ):
+            raise HTTPException(
+                409,
+                "This email is already linked to another Google account."
+            )
+
+        # Link the verified Google account.
+        await db.users.update_one(
+            {"_id": user["_id"]},
+            {
+                "$set": {
+                    "google_sub": google_sub
+                }
+            }
+        )
+
+        user["google_sub"] = google_sub
+
+    else:
+
+        # Create a new Google user.
+        new_user = {
+            "name": google_user.get(
+                "name",
+                "EasyPark User"
+            ),
+            "email": email,
+            "google_sub": google_sub,
+            "role": "user",
+            "auth_provider": "google",
+            "created_at": datetime.now(timezone.utc)
+        }
+
+        try:
+            result = await db.users.insert_one(new_user)
+
+            user = {
+                **new_user,
+                "_id": result.inserted_id
+            }
+
+        except Exception:
+            # Handle a possible simultaneous registration
+            # using the same email.
+            user = await db.users.find_one({
+                "email": email
+            })
+
+            if not user:
+                raise HTTPException(
+                    409,
+                    "Unable to create Google account. Please try again."
+                )
+
+            existing_google_sub = user.get("google_sub")
+
+            if (
+                existing_google_sub
+                and existing_google_sub != google_sub
+            ):
+                raise HTTPException(
+                    409,
+                    "This email is already linked to another Google account."
+                )
+
+            await db.users.update_one(
+                {"_id": user["_id"]},
+                {
+                    "$set": {
+                        "google_sub": google_sub
+                    }
+                }
+            )
+
+            user["google_sub"] = google_sub
+
+    # Generate the normal EasyPark JWT.
+    access_token = create_token(
+        str(user["_id"]),
+        user["role"]
+    )
+
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": str(user["_id"]),
+            "name": user["name"],
+            "email": user["email"],
+            "role": user["role"]
+        }
+    }
+
+
+# --------------------------------------------------
+# AUTHENTICATION - CURRENT USER
+# --------------------------------------------------
+
 @app.get("/api/auth/me")
 async def me(user=Depends(current_user)):
 
@@ -226,6 +491,277 @@ async def me(user=Depends(current_user)):
         "name": user["name"],
         "email": user["email"],
         "role": user["role"]
+    }
+
+
+# --------------------------------------------------
+# FORGOT PASSWORD - SEND OTP
+# --------------------------------------------------
+
+@app.post("/api/auth/forgot-password")
+async def forgot_password(data: ForgotPasswordIn):
+
+    email = data.email.lower()
+    now = datetime.now(timezone.utc)
+
+    generic_response = {
+        "message": (
+            "If an account exists, "
+            "password reset instructions will be sent."
+        )
+    }
+
+    user = await db.users.find_one({
+        "email": email
+    })
+
+    if not user:
+        return generic_response
+
+    previous = await db.password_resets.find_one({
+        "email": email
+    })
+
+    if previous:
+
+        last_sent = make_utc_aware(
+            previous.get("last_sent_at")
+        )
+
+        if (
+            last_sent
+            and now - last_sent < timedelta(seconds=60)
+        ):
+            return generic_response
+
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+
+    reset_record = {
+        "email": email,
+        "otp_hash": hash_reset_value(otp),
+        "created_at": now,
+        "last_sent_at": now,
+        "expires_at": now + timedelta(minutes=5),
+        "attempts": 0,
+        "otp_verified": False
+    }
+
+    await db.password_resets.delete_many({
+        "email": email
+    })
+
+    await db.password_resets.insert_one(reset_record)
+
+    try:
+
+        if (
+            not settings.smtp_user
+            or not settings.smtp_password
+            or not (settings.smtp_from or settings.smtp_user)
+        ):
+            raise RuntimeError(
+                "SMTP email configuration is incomplete"
+            )
+
+        await asyncio.to_thread(
+            send_reset_otp_email,
+            email,
+            otp
+        )
+
+    except Exception:
+
+        await db.password_resets.delete_many({
+            "email": email
+        })
+
+        raise HTTPException(
+            503,
+            "Unable to send OTP email. Check email configuration and try again."
+        )
+
+    return generic_response
+
+
+# --------------------------------------------------
+# VERIFY PASSWORD RESET OTP
+# --------------------------------------------------
+
+@app.post("/api/auth/verify-reset-otp")
+async def verify_reset_otp(data: VerifyResetOTPIn):
+
+    email = data.email.lower()
+    now = datetime.now(timezone.utc)
+
+    record = await db.password_resets.find_one({
+        "email": email
+    })
+
+    if not record:
+        raise HTTPException(
+            400,
+            "Invalid or expired OTP"
+        )
+
+    if record.get("otp_verified"):
+        raise HTTPException(
+            400,
+            "OTP has already been used"
+        )
+
+    expires_at = make_utc_aware(
+        record.get("expires_at")
+    )
+
+    if not expires_at or expires_at <= now:
+
+        await db.password_resets.delete_many({
+            "email": email
+        })
+
+        raise HTTPException(
+            400,
+            "OTP has expired. Request a new OTP."
+        )
+
+    if record.get("attempts", 0) >= 5:
+
+        await db.password_resets.delete_many({
+            "email": email
+        })
+
+        raise HTTPException(
+            429,
+            "Too many incorrect attempts. Request a new OTP."
+        )
+
+    submitted_hash = hash_reset_value(data.otp)
+
+    if not hmac.compare_digest(
+        submitted_hash,
+        record["otp_hash"]
+    ):
+
+        await db.password_resets.update_one(
+            {"_id": record["_id"]},
+            {"$inc": {"attempts": 1}}
+        )
+
+        raise HTTPException(
+            400,
+            "Invalid or expired OTP"
+        )
+
+    reset_token = secrets.token_urlsafe(32)
+
+    await db.password_resets.update_one(
+        {"_id": record["_id"]},
+        {
+            "$set": {
+                "otp_verified": True,
+                "reset_token_hash": hash_reset_value(
+                    reset_token
+                ),
+                "reset_expires_at": (
+                    now + timedelta(minutes=10)
+                )
+            },
+            "$unset": {
+                "otp_hash": "",
+                "expires_at": ""
+            }
+        }
+    )
+
+    return {
+        "message": "OTP verified successfully",
+        "reset_token": reset_token
+    }
+
+
+# --------------------------------------------------
+# RESET PASSWORD
+# --------------------------------------------------
+
+@app.post("/api/auth/reset-password")
+async def reset_password(data: ResetPasswordIn):
+
+    email = data.email.lower()
+    now = datetime.now(timezone.utc)
+
+    record = await db.password_resets.find_one({
+        "email": email,
+        "otp_verified": True
+    })
+
+    if not record:
+        raise HTTPException(
+            400,
+            "Invalid or expired password reset session"
+        )
+
+    reset_expires_at = make_utc_aware(
+        record.get("reset_expires_at")
+    )
+
+    if (
+        not reset_expires_at
+        or reset_expires_at <= now
+    ):
+
+        await db.password_resets.delete_many({
+            "email": email
+        })
+
+        raise HTTPException(
+            400,
+            "Password reset session expired. Request a new OTP."
+        )
+
+    submitted_hash = hash_reset_value(
+        data.reset_token
+    )
+
+    if not hmac.compare_digest(
+        submitted_hash,
+        record.get("reset_token_hash", "")
+    ):
+        raise HTTPException(
+            400,
+            "Invalid password reset token"
+        )
+
+    user = await db.users.find_one({
+        "email": email
+    })
+
+    if not user:
+        raise HTTPException(
+            404,
+            "Account not found"
+        )
+
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "password_hash": hash_password(
+                    data.new_password
+                ),
+                "password_changed_at": now
+            }
+        }
+    )
+
+    await db.password_resets.delete_many({
+        "email": email
+    })
+
+    return {
+        "message": (
+            "Password reset successfully. "
+            "Please log in with your new password."
+        )
     }
 
 
@@ -268,13 +804,16 @@ async def my_parking(user=Depends(require_role("owner"))):
 
     docs = await db.parking.find(
         {"owner_id": user["_id"]}
-    ).sort("created_at", -1).to_list(200)
+    ).sort(
+        "created_at",
+        -1
+    ).to_list(200)
 
     return [serialize(d) for d in docs]
 
 
 # --------------------------------------------------
-# PARKING SLOT CREATION - NEW CORRECTED ENDPOINT
+# PARKING SLOT CREATION
 # --------------------------------------------------
 
 @app.post("/api/parking/{parking_id}/slots")
@@ -286,7 +825,6 @@ async def create_slots(
 
     parking_oid = oid(parking_id)
 
-    # Verify that the parking facility belongs to this owner.
     parking = await db.parking.find_one({
         "_id": parking_oid,
         "owner_id": user["_id"]
@@ -298,7 +836,6 @@ async def create_slots(
             "Parking facility not found or you are not its owner."
         )
 
-    # Verify vehicle support.
     if (
         data.vehicle_type == "car"
         and not parking.get("supports_car", False)
@@ -604,7 +1141,6 @@ async def create_booking(
             "Slot is already booked for this time"
         )
 
-    # Existing slot lock mechanism.
     lock = await db.slot_locks.find_one_and_update(
         {
             "_id": slot_id,

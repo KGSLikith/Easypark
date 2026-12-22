@@ -48,3 +48,19 @@ class BookingIn(BaseModel):
 class DecisionIn(BaseModel):
     decision: Literal["approved", "rejected"]
     note: str = ""
+
+
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+
+class VerifyResetOTPIn(BaseModel):
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+
+
+class ResetPasswordIn(BaseModel):
+    email: EmailStr
+    reset_token: str
+    new_password: str = Field(min_length=8, max_length=72)
+
