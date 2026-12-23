@@ -46,10 +46,20 @@ app = FastAPI(title="EasyPark API", version="1.4.0")
 # CORS CONFIGURATION
 # --------------------------------------------------
 
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         settings.frontend_origin,
+
+        # Deployed Vercel frontend
+        "https://easypark-2keqkotvz-likith-9477.vercel.app",
+
+        # Other known frontend deployments
+        "https://easypark-neon.vercel.app",
+        "https://easypark-9pkcaurfg-likith-9477.vercel.app",
+
+        # Local development
         "http://localhost:5173",
         "http://127.0.0.1:5173"
     ],
@@ -57,6 +67,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"]
 )
+
 
 
 # --------------------------------------------------
