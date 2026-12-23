@@ -46,24 +46,16 @@ app = FastAPI(title="EasyPark API", version="1.4.0")
 # CORS CONFIGURATION
 # --------------------------------------------------
 
-ALLOWED_ORIGINS = [
-    "https://easypark-2keqkotvz-likith-9477.vercel.app",
-    "https://easypark-9pkcaurfg-likith-9477.vercel.app",
-    "https://easypark-neon.vercel.app",
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
-
-# Include configured frontend origin if it is different.
-if settings.frontend_origin and settings.frontend_origin not in ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS.append(settings.frontend_origin)
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
+    allow_origins=[
+        settings.frontend_origin,
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*"]
 )
 
 
@@ -122,6 +114,9 @@ def oid(value):
 def make_utc_aware(value):
     """
     Convert MongoDB datetime values into timezone-aware UTC.
+
+    Motor may return naive datetime values by default.
+    This helper prevents naive/aware datetime comparison errors.
     """
 
     if value is None:
@@ -180,11 +175,9 @@ EasyPark Team
 
 def make_booking_qr_png(token: str) -> bytes:
     """Create the PNG image used by the app and confirmation email."""
-
     image = qrcode.make(token)
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
-
     return buffer.getvalue()
 
 
@@ -202,47 +195,19 @@ def send_booking_confirmation_email(
     qr_png: bytes
 ):
     """Send a confirmed booking pass with the QR image attached."""
-
     message = EmailMessage()
-
     message["Subject"] = f"EasyPark booking confirmed - {booking_id}"
     message["From"] = settings.smtp_from or settings.smtp_user
     message["To"] = email
-
     message.set_content(
-        f"""Hello {customer_name},
-
-Your EasyPark parking booking is confirmed.
-
-Booking ID: {booking_id}
-Parking: {parking_name}
-Address: {parking_address}
-Vehicle: {vehicle_type}
-Slot: {slot_label}
-Arrival: {start_at.astimezone(timezone.utc).strftime('%d %b %Y, %I:%M %p UTC')}
-Departure: {end_at.astimezone(timezone.utc).strftime('%d %b %Y, %I:%M %p UTC')}
-Amount: INR {amount:.2f}
-
-Show the attached QR code to the parking attendant at the entrance.
-The QR code is valid only for this confirmed booking and can be used once.
-
-Regards,
-EasyPark Team"""
+        f"""Hello {customer_name},\n\nYour EasyPark parking booking is confirmed.\n\n
+Booking ID: {booking_id}\nParking: {parking_name}\nAddress: {parking_address}\nVehicle: {vehicle_type}\nSlot: {slot_label}\nArrival: {start_at.astimezone(timezone.utc).strftime('%d %b %Y, %I:%M %p UTC')}\nDeparture: {end_at.astimezone(timezone.utc).strftime('%d %b %Y, %I:%M %p UTC')}\nAmount: INR {amount:.2f}\n\nShow the attached QR code to the parking attendant at the entrance. The QR code is valid only for this confirmed booking and can be used once.\n\nRegards,\nEasyPark Team"""
     )
-
     message.add_attachment(
-        qr_png,
-        maintype="image",
-        subtype="png",
+        qr_png, maintype="image", subtype="png",
         filename=f"easypark-entry-pass-{booking_id}.png"
     )
-
-    with smtplib.SMTP(
-        settings.smtp_host,
-        settings.smtp_port,
-        timeout=20
-    ) as server:
-
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as server:
         server.starttls()
         server.login(settings.smtp_user, settings.smtp_password)
         server.send_message(message)
@@ -250,97 +215,38 @@ EasyPark Team"""
 
 async def email_booking_pass(booking_id: ObjectId):
     """Send once, after confirmation. Email failure does not undo a booking."""
-
-    booking = await db.bookings.find_one({
-        "_id": booking_id,
-        "status": "confirmed"
-    })
-
+    booking = await db.bookings.find_one({"_id": booking_id, "status": "confirmed"})
     if not booking or booking.get("confirmation_email_sent"):
         return False
-
-    customer = await db.users.find_one({
-        "_id": booking["user_id"]
-    })
-
-    parking = await db.parking.find_one({
-        "_id": booking["parking_id"]
-    })
-
-    slot = await db.slots.find_one({
-        "_id": booking["slot_id"]
-    })
-
+    customer = await db.users.find_one({"_id": booking["user_id"]})
+    parking = await db.parking.find_one({"_id": booking["parking_id"]})
+    slot = await db.slots.find_one({"_id": booking["slot_id"]})
     if not customer or not customer.get("email") or not parking:
         return False
-
-    if not all([
-        settings.smtp_host,
-        settings.smtp_user,
-        settings.smtp_password,
-        settings.smtp_from or settings.smtp_user
-    ]):
+    if not all([settings.smtp_host, settings.smtp_user, settings.smtp_password, settings.smtp_from or settings.smtp_user]):
         return False
-
     token = booking.get("qr_token")
-
     if not token:
-
         token = secrets.token_urlsafe(32)
-
-        await db.bookings.update_one(
-            {
-                "_id": booking_id,
-                "status": "confirmed",
-                "qr_token": {"$in": [None, ""]}
-            },
-            {
-                "$set": {
-                    "qr_token": token
-                }
-            }
-        )
-
-        booking = await db.bookings.find_one({
-            "_id": booking_id
-        })
-
+        await db.bookings.update_one({"_id": booking_id, "status": "confirmed", "qr_token": {"$in": [None, ""]}}, {"$set": {"qr_token": token}})
+        booking = await db.bookings.find_one({"_id": booking_id})
         token = booking.get("qr_token")
-
     try:
-
         await asyncio.to_thread(
-            send_booking_confirmation_email,
-            customer["email"],
-            customer.get("name", "EasyPark Customer"),
-            str(booking_id),
-            parking.get("name", "Parking facility"),
-            parking.get("address", ""),
-            booking.get("vehicle_type", ""),
-            (slot or {}).get("label", "Assigned slot"),
-            booking["start_at"],
-            booking["end_at"],
-            float(booking.get("amount", 0)),
+            send_booking_confirmation_email, customer["email"], customer.get("name", "EasyPark Customer"),
+            str(booking_id), parking.get("name", "Parking facility"), parking.get("address", ""),
+            booking.get("vehicle_type", ""), (slot or {}).get("label", "Assigned slot"),
+            booking["start_at"], booking["end_at"], float(booking.get("amount", 0)),
             make_booking_qr_png(token)
         )
-
-        await db.bookings.update_one(
-            {"_id": booking_id},
-            {
-                "$set": {
-                    "confirmation_email_sent": True,
-                    "confirmation_email_sent_at": datetime.now(timezone.utc)
-                }
-            }
-        )
-
+        await db.bookings.update_one({"_id": booking_id}, {"$set": {"confirmation_email_sent": True, "confirmation_email_sent_at": datetime.now(timezone.utc)}})
         return True
-
     except Exception:
+        # The customer can still access the QR in the app; avoid failing confirmation.
         return False
 
 
-def hash_reset_value(value: str):
+def hash_reset_value(value: str) -> str:
 
     return hmac.new(
         settings.jwt_secret.encode(),
@@ -413,7 +319,11 @@ async def register(data: RegisterIn):
     email = data.email.lower()
 
     if await db.users.find_one({"email": email}):
-        raise HTTPException(409, "Email already registered")
+
+        raise HTTPException(
+            409,
+            "Email already registered"
+        )
 
     user = {
         "name": data.name,
@@ -459,7 +369,11 @@ async def login(data: LoginIn):
             user["password_hash"]
         )
     ):
-        raise HTTPException(401, "Incorrect email or password")
+
+        raise HTTPException(
+            401,
+            "Incorrect email or password"
+        )
 
     return {
         "access_token": create_token(
@@ -497,8 +411,8 @@ async def google_login(payload: dict):
             "Google authentication is not configured."
         )
 
+    # Verify Google ID token.
     try:
-
         google_user = id_token.verify_oauth2_token(
             credential,
             google_requests.Request(),
@@ -506,12 +420,12 @@ async def google_login(payload: dict):
         )
 
     except ValueError:
-
         raise HTTPException(
             401,
             "Invalid Google authentication token."
         )
 
+    # Verify the Google email.
     email = google_user.get("email", "").lower()
 
     if (
@@ -531,12 +445,14 @@ async def google_login(payload: dict):
             "Invalid Google account."
         )
 
+    # Find existing EasyPark account.
     user = await db.users.find_one({
         "email": email
     })
 
     if user:
 
+        # Prevent linking a different Google account.
         existing_google_sub = user.get("google_sub")
 
         if (
@@ -548,6 +464,7 @@ async def google_login(payload: dict):
                 "This email is already linked to another Google account."
             )
 
+        # Link the verified Google account.
         await db.users.update_one(
             {"_id": user["_id"]},
             {
@@ -561,8 +478,12 @@ async def google_login(payload: dict):
 
     else:
 
+        # Create a new Google user.
         new_user = {
-            "name": google_user.get("name", "EasyPark User"),
+            "name": google_user.get(
+                "name",
+                "EasyPark User"
+            ),
             "email": email,
             "google_sub": google_sub,
             "role": "user",
@@ -571,7 +492,6 @@ async def google_login(payload: dict):
         }
 
         try:
-
             result = await db.users.insert_one(new_user)
 
             user = {
@@ -580,7 +500,8 @@ async def google_login(payload: dict):
             }
 
         except Exception:
-
+            # Handle a possible simultaneous registration
+            # using the same email.
             user = await db.users.find_one({
                 "email": email
             })
@@ -613,6 +534,7 @@ async def google_login(payload: dict):
 
             user["google_sub"] = google_sub
 
+    # Generate the normal EasyPark JWT.
     access_token = create_token(
         str(user["_id"]),
         user["role"]
@@ -749,12 +671,20 @@ async def verify_reset_otp(data: VerifyResetOTPIn):
     })
 
     if not record:
-        raise HTTPException(400, "Invalid or expired OTP")
+        raise HTTPException(
+            400,
+            "Invalid or expired OTP"
+        )
 
     if record.get("otp_verified"):
-        raise HTTPException(400, "OTP has already been used")
+        raise HTTPException(
+            400,
+            "OTP has already been used"
+        )
 
-    expires_at = make_utc_aware(record.get("expires_at"))
+    expires_at = make_utc_aware(
+        record.get("expires_at")
+    )
 
     if not expires_at or expires_at <= now:
 
@@ -790,7 +720,10 @@ async def verify_reset_otp(data: VerifyResetOTPIn):
             {"$inc": {"attempts": 1}}
         )
 
-        raise HTTPException(400, "Invalid or expired OTP")
+        raise HTTPException(
+            400,
+            "Invalid or expired OTP"
+        )
 
     reset_token = secrets.token_urlsafe(32)
 
@@ -799,8 +732,12 @@ async def verify_reset_otp(data: VerifyResetOTPIn):
         {
             "$set": {
                 "otp_verified": True,
-                "reset_token_hash": hash_reset_value(reset_token),
-                "reset_expires_at": now + timedelta(minutes=10)
+                "reset_token_hash": hash_reset_value(
+                    reset_token
+                ),
+                "reset_expires_at": (
+                    now + timedelta(minutes=10)
+                )
             },
             "$unset": {
                 "otp_hash": "",
@@ -840,7 +777,10 @@ async def reset_password(data: ResetPasswordIn):
         record.get("reset_expires_at")
     )
 
-    if not reset_expires_at or reset_expires_at <= now:
+    if (
+        not reset_expires_at
+        or reset_expires_at <= now
+    ):
 
         await db.password_resets.delete_many({
             "email": email
@@ -851,7 +791,9 @@ async def reset_password(data: ResetPasswordIn):
             "Password reset session expired. Request a new OTP."
         )
 
-    submitted_hash = hash_reset_value(data.reset_token)
+    submitted_hash = hash_reset_value(
+        data.reset_token
+    )
 
     if not hmac.compare_digest(
         submitted_hash,
@@ -867,13 +809,18 @@ async def reset_password(data: ResetPasswordIn):
     })
 
     if not user:
-        raise HTTPException(404, "Account not found")
+        raise HTTPException(
+            404,
+            "Account not found"
+        )
 
     await db.users.update_one(
         {"_id": user["_id"]},
         {
             "$set": {
-                "password_hash": hash_password(data.new_password),
+                "password_hash": hash_password(
+                    data.new_password
+                ),
                 "password_changed_at": now
             }
         }
@@ -997,7 +944,9 @@ async def create_slots(
     result = await db.slots.insert_many(slot_documents)
 
     return {
-        "message": f"{len(result.inserted_ids)} slots created successfully.",
+        "message": (
+            f"{len(result.inserted_ids)} slots created successfully."
+        ),
         "count": len(result.inserted_ids),
         "slots": [
             {
@@ -1121,7 +1070,11 @@ async def available_slots(
 async def nearby(
     lat: float = Query(ge=-90, le=90),
     lng: float = Query(ge=-180, le=180),
-    radius_km: float = Query(default=10, gt=0, le=100),
+    radius_km: float = Query(
+        default=10,
+        gt=0,
+        le=100
+    ),
     vehicle_type: str = Query(
         default="car",
         pattern="^(car|two_wheeler)$"
@@ -1198,7 +1151,10 @@ async def create_booking(
     })
 
     if not parking:
-        raise HTTPException(404, "Approved facility not found")
+        raise HTTPException(
+            404,
+            "Approved facility not found"
+        )
 
     slot = await db.slots.find_one({
         "_id": slot_id,
@@ -1208,13 +1164,19 @@ async def create_booking(
     })
 
     if not slot:
-        raise HTTPException(404, "Slot not found")
+        raise HTTPException(
+            404,
+            "Slot not found"
+        )
 
     start = data.start_at
     end = data.end_at
 
     if start.tzinfo is None or end.tzinfo is None:
-        raise HTTPException(400, "Use timezone-aware ISO dates")
+        raise HTTPException(
+            400,
+            "Use timezone-aware ISO dates"
+        )
 
     start = start.astimezone(timezone.utc)
     end = end.astimezone(timezone.utc)
@@ -1222,10 +1184,16 @@ async def create_booking(
     now = datetime.now(timezone.utc)
 
     if start < now:
-        raise HTTPException(400, "Start time must be in the future")
+        raise HTTPException(
+            400,
+            "Start time must be in the future"
+        )
 
     if end <= start:
-        raise HTTPException(400, "End time must be after start time")
+        raise HTTPException(
+            400,
+            "End time must be after start time"
+        )
 
     overlap_query = {
         "slot_id": slot_id,
@@ -1241,7 +1209,10 @@ async def create_booking(
     }
 
     if await db.bookings.find_one(overlap_query):
-        raise HTTPException(409, "Slot is already booked for this time")
+        raise HTTPException(
+            409,
+            "Slot is already booked for this time"
+        )
 
     lock = await db.slot_locks.find_one_and_update(
         {
@@ -1259,14 +1230,22 @@ async def create_booking(
     )
 
     if not lock or lock.get("locked") is not True:
-        raise HTTPException(409, "Slot is being reserved; retry")
+        raise HTTPException(
+            409,
+            "Slot is being reserved; retry"
+        )
 
     try:
 
         if await db.bookings.find_one(overlap_query):
-            raise HTTPException(409, "Slot is already booked for this time")
+            raise HTTPException(
+                409,
+                "Slot is already booked for this time"
+            )
 
-        duration = (end - start).total_seconds() / 3600
+        duration = (
+            end - start
+        ).total_seconds() / 3600
 
         amount = (
             0
@@ -1277,7 +1256,10 @@ async def create_booking(
             )
         )
 
-        if amount > 0 and data.payment_mode != "static_upi":
+        if (
+            amount > 0
+            and data.payment_mode != "static_upi"
+        ):
             raise HTTPException(
                 400,
                 "Paid reservation requires payment_mode='static_upi'."
@@ -1293,14 +1275,16 @@ async def create_booking(
             "end_at": end,
             "amount": amount,
             "payment_status": (
-                "not_required" if amount == 0 else "pending"
+                "not_required"
+                if amount == 0
+                else "pending"
             ),
             "status": (
-                "confirmed" if amount == 0 else "pending_payment"
+                "confirmed"
+                if amount == 0
+                else "pending_payment"
             ),
-            "qr_token": (
-                secrets.token_urlsafe(32) if amount == 0 else None
-            ),
+            "qr_token": (secrets.token_urlsafe(32) if amount == 0 else None),
             "created_at": now
         }
 
@@ -1336,7 +1320,9 @@ async def submit_payment(
     user=Depends(require_role("user"))
 ):
 
-    utr = str(payload.get("utr", "")).strip()
+    utr = str(
+        payload.get("utr", "")
+    ).strip()
 
     if len(utr) < 8 or len(utr) > 30:
         raise HTTPException(
@@ -1347,7 +1333,10 @@ async def submit_payment(
     duplicate = await db.bookings.find_one({
         "utr": utr,
         "payment_status": {
-            "$in": ["submitted", "verified"]
+            "$in": [
+                "submitted",
+                "verified"
+            ]
         }
     })
 
@@ -1390,7 +1379,9 @@ async def submit_payment(
 # --------------------------------------------------
 
 @app.get("/api/admin/payments/pending")
-async def pending_payments(user=Depends(require_role("admin"))):
+async def pending_payments(
+    user=Depends(require_role("admin"))
+):
 
     docs = await db.bookings.find({
         "status": "pending_payment",
@@ -1419,13 +1410,16 @@ async def pending_payments(user=Depends(require_role("admin"))):
             "amount": booking["amount"],
             "utr": booking.get("utr"),
             "customer_name": (
-                customer.get("name") if customer else "Unknown"
+                customer.get("name")
+                if customer else "Unknown"
             ),
             "customer_email": (
-                customer.get("email") if customer else ""
+                customer.get("email")
+                if customer else ""
             ),
             "parking_name": (
-                parking.get("name") if parking else "Unknown"
+                parking.get("name")
+                if parking else "Unknown"
             ),
             "payment_status": booking["payment_status"]
         })
@@ -1449,11 +1443,15 @@ async def decide_payment(
         )
 
     new_status = (
-        "confirmed" if decision == "approved" else "payment_rejected"
+        "confirmed"
+        if decision == "approved"
+        else "payment_rejected"
     )
 
     new_payment_status = (
-        "verified" if decision == "approved" else "rejected"
+        "verified"
+        if decision == "approved"
+        else "rejected"
     )
 
     result = await db.bookings.update_one(
@@ -1479,20 +1477,10 @@ async def decide_payment(
         )
 
     if decision == "approved":
-
         await db.bookings.update_one(
-            {
-                "_id": oid(booking_id),
-                "status": "confirmed",
-                "qr_token": None
-            },
-            {
-                "$set": {
-                    "qr_token": secrets.token_urlsafe(32)
-                }
-            }
+            {"_id": oid(booking_id), "status": "confirmed", "qr_token": None},
+            {"$set": {"qr_token": secrets.token_urlsafe(32)}}
         )
-
         await email_booking_pass(oid(booking_id))
 
     return {
@@ -1506,7 +1494,9 @@ async def decide_payment(
 # --------------------------------------------------
 
 @app.get("/api/bookings/mine")
-async def my_bookings(user=Depends(require_role("user"))):
+async def my_bookings(
+    user=Depends(require_role("user"))
+):
 
     docs = await db.bookings.find(
         {"user_id": user["_id"]}
@@ -1522,8 +1512,15 @@ async def my_bookings(user=Depends(require_role("user"))):
             {"name": 1, "address": 1}
         )
 
-        d["parking_name"] = p.get("name") if p else "Unknown"
-        d["parking_address"] = p.get("address") if p else ""
+        d["parking_name"] = (
+            p.get("name")
+            if p else "Unknown"
+        )
+
+        d["parking_address"] = (
+            p.get("address")
+            if p else ""
+        )
 
     return [serialize(d) for d in docs]
 
@@ -1533,7 +1530,9 @@ async def my_bookings(user=Depends(require_role("user"))):
 # --------------------------------------------------
 
 @app.get("/api/owner/bookings")
-async def owner_bookings(user=Depends(require_role("owner"))):
+async def owner_bookings(
+    user=Depends(require_role("owner"))
+):
 
     docs = await db.bookings.find(
         {"owner_id": user["_id"]}
@@ -1563,20 +1562,18 @@ async def booking_qr(
         booking["user_id"] != user["_id"]
         and booking["owner_id"] != user["_id"]
     ):
-        raise HTTPException(404, "Booking not found")
+        raise HTTPException(
+            404,
+            "Booking not found"
+        )
 
-    if (
-        booking.get("status") not in ["confirmed", "checked_in"]
-        or not booking.get("qr_token")
-    ):
+    if booking.get("status") not in ["confirmed", "checked_in"] or not booking.get("qr_token"):
         raise HTTPException(
             409,
             "The entry QR is available only after booking confirmation."
         )
 
-    buffer = io.BytesIO(
-        make_booking_qr_png(booking["qr_token"])
-    )
+    buffer = io.BytesIO(make_booking_qr_png(booking["qr_token"]))
 
     return StreamingResponse(
         buffer,
@@ -1603,7 +1600,10 @@ async def verify_booking(
     })
 
     if not booking or booking["qr_token"] != token:
-        raise HTTPException(400, "Invalid booking QR")
+        raise HTTPException(
+            400,
+            "Invalid booking QR"
+        )
 
     if booking["status"] != "confirmed":
         raise HTTPException(
@@ -1614,34 +1614,17 @@ async def verify_booking(
     now = datetime.now(timezone.utc)
     start = make_utc_aware(booking.get("start_at"))
     end = make_utc_aware(booking.get("end_at"))
-
-    if (
-        not start
-        or not end
-        or now < start - timedelta(minutes=30)
-        or now > end
-    ):
+    if not start or not end or now < start - timedelta(minutes=30) or now > end:
         raise HTTPException(
             409,
             "This QR is outside the booking entry window."
         )
 
     updated = await db.bookings.find_one_and_update(
-        {
-            "_id": booking["_id"],
-            "owner_id": user["_id"],
-            "status": "confirmed",
-            "qr_token": token
-        },
-        {
-            "$set": {
-                "status": "checked_in",
-                "checked_in_at": now
-            }
-        },
+        {"_id": booking["_id"], "owner_id": user["_id"], "status": "confirmed", "qr_token": token},
+        {"$set": {"status": "checked_in", "checked_in_at": now}},
         return_document=ReturnDocument.AFTER
     )
-
     if not updated:
         raise HTTPException(409, "This QR has already been used.")
 
@@ -1656,7 +1639,9 @@ async def verify_booking(
 # --------------------------------------------------
 
 @app.get("/api/admin/parking/pending")
-async def pending_parking(user=Depends(require_role("admin"))):
+async def pending_parking(
+    user=Depends(require_role("admin"))
+):
 
     docs = await db.parking.find({
         "status": "pending"
@@ -1691,7 +1676,10 @@ async def decide_parking(
     )
 
     if not result.modified_count:
-        raise HTTPException(404, "Pending facility not found")
+        raise HTTPException(
+            404,
+            "Pending facility not found"
+        )
 
     return {
         "status": data.decision
@@ -1703,7 +1691,9 @@ async def decide_parking(
 # --------------------------------------------------
 
 @app.get("/api/admin/summary")
-async def admin_summary(user=Depends(require_role("admin"))):
+async def admin_summary(
+    user=Depends(require_role("admin"))
+):
 
     return {
         "users": await db.users.count_documents({}),
@@ -1712,4 +1702,95 @@ async def admin_summary(user=Depends(require_role("admin"))):
             "status": "pending"
         }),
         "bookings": await db.bookings.count_documents({})
+    }
+
+# --------------------------------------------------
+# ADMIN - VIEW ALL PARKING FACILITIES
+# --------------------------------------------------
+
+@app.get("/api/admin/parking")
+async def admin_all_parking(
+    user=Depends(require_role("admin"))
+):
+    docs = await db.parking.find({}).sort(
+        "created_at",
+        -1
+    ).to_list(500)
+
+    return [serialize(doc) for doc in docs]
+
+
+# --------------------------------------------------
+# ADMIN - DELETE PARKING FACILITY
+# --------------------------------------------------
+
+@app.delete("/api/admin/parking/{parking_id}")
+async def admin_delete_parking(
+    parking_id: str,
+    user=Depends(require_role("admin"))
+):
+    parking_oid = oid(parking_id)
+
+    # 1. Check whether the facility exists.
+    parking = await db.parking.find_one({
+        "_id": parking_oid
+    })
+
+    if not parking:
+        raise HTTPException(
+            status_code=404,
+            detail="Parking facility not found."
+        )
+
+    # 2. Check for active bookings.
+    active_booking = await db.bookings.find_one({
+        "parking_id": parking_oid,
+        "status": {
+            "$in": [
+                "pending_payment",
+                "confirmed",
+                "checked_in"
+            ]
+        }
+    })
+
+    if active_booking:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Cannot delete this facility because "
+                "it has active bookings. "
+                "Please resolve the active bookings first."
+            )
+        )
+
+    # 3. Find the facility's parking slots.
+    slots = await db.slots.find(
+        {"parking_id": parking_oid},
+        {"_id": 1}
+    ).to_list(1000)
+
+    slot_ids = [
+        slot["_id"] for slot in slots
+    ]
+
+    # 4. Delete associated slot locks.
+    if slot_ids:
+        await db.slot_locks.delete_many({
+            "_id": {"$in": slot_ids}
+        })
+
+    # 5. Delete parking slots.
+    await db.slots.delete_many({
+        "parking_id": parking_oid
+    })
+
+    # 6. Delete the parking facility.
+    await db.parking.delete_one({
+        "_id": parking_oid
+    })
+
+    return {
+        "message": "Parking facility deleted successfully.",
+        "parking_id": parking_id
     }
