@@ -54,6 +54,7 @@ app.add_middleware(
 
         # Deployed Vercel frontend
         "https://easypark-2keqkotvz-likith-9477.vercel.app",
+        "https://easypark-jjuddevvi-likith-9477.vercel.app",
 
         # Other known frontend deployments
         "https://easypark-neon.vercel.app",
