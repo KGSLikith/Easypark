@@ -11,7 +11,6 @@ L.Icon.Default.mergeOptions({
 })
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
-console.log('Google Client ID:', GOOGLE_CLIENT_ID)
 
 const apiError = e => {
   const d = e.response?.data?.detail
@@ -71,6 +70,14 @@ export default function App() {
   const [vehicle, setVehicle] = useState('car')
   const [places, setPlaces] = useState([])
   const [bookings, setBookings] = useState([])
+  const [bookingQrUrls, setBookingQrUrls] = useState({})
+  const [qrLoadingId, setQrLoadingId] = useState('')
+  const [scannerActive, setScannerActive] = useState(false)
+  const [scannerBusy, setScannerBusy] = useState(false)
+  const [scannerMessage, setScannerMessage] = useState('')
+  const [manualQrToken, setManualQrToken] = useState('')
+  const scannerVideoRef = useRef(null)
+  const scannerStreamRef = useRef(null)
   const [pending, setPending] = useState([])
   const [locating, setLocating] = useState(false)
   const [locationAccuracy, setLocationAccuracy] = useState(null)
@@ -159,7 +166,7 @@ export default function App() {
         size: 'large',
         shape: 'rectangular',
         text: 'continue_with',
-        width: 380
+        width: Math.min(360, Math.max(260, googleButtonRef.current.clientWidth || 360))
       })
     }
 
@@ -553,6 +560,108 @@ export default function App() {
       block: 'start'
     })
   }
+
+  // Load the authenticated QR image for a confirmed booking.
+  const loadBookingQr = async booking => {
+    if (!booking?.id) return
+    setQrLoadingId(booking.id)
+    try {
+      const response = await api.get(`/bookings/${booking.id}/qr`, {
+        responseType: 'blob'
+      })
+      const url = URL.createObjectURL(response.data)
+      setBookingQrUrls(previous => {
+        if (previous[booking.id]) URL.revokeObjectURL(previous[booking.id])
+        return { ...previous, [booking.id]: url }
+      })
+    } catch (e) {
+      notify(apiError(e), 'error')
+    } finally {
+      setQrLoadingId('')
+    }
+  }
+
+  const stopQrScanner = () => {
+    if (scannerStreamRef.current) {
+      scannerStreamRef.current.getTracks().forEach(track => track.stop())
+      scannerStreamRef.current = null
+    }
+    if (scannerVideoRef.current) scannerVideoRef.current.srcObject = null
+    setScannerActive(false)
+  }
+
+  const verifyScannedToken = async tokenValue => {
+    const token = String(tokenValue || '').trim()
+    if (!token || scannerBusy) return
+    const matchedBooking = bookings.find(b => b.qr_token === token)
+    if (!matchedBooking) {
+      setScannerMessage('No matching booking found for this facility. Refresh owner bookings and try again.')
+      return
+    }
+    setScannerBusy(true)
+    try {
+      const response = await api.post(`/bookings/${matchedBooking.id}/verify`, {
+        qr_token: token
+      })
+      setScannerMessage(response.data.message || 'Entry approved.')
+      notify('QR verified. Customer entry approved.', 'success')
+      await api.get('/owner/bookings').then(r => setBookings(r.data))
+      stopQrScanner()
+      setManualQrToken('')
+    } catch (e) {
+      const errorText = apiError(e)
+      setScannerMessage(errorText)
+      notify(errorText, 'error')
+    } finally {
+      setScannerBusy(false)
+    }
+  }
+
+  const startQrScanner = async () => {
+    if (!('BarcodeDetector' in window)) {
+      setScannerMessage('This browser does not support built-in QR scanning. Use Chrome on Android or enter the QR token manually.')
+      setScannerActive(false)
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false
+      })
+      scannerStreamRef.current = stream
+      setScannerActive(true)
+      setScannerMessage('Point the camera at the customer’s EasyPark entry QR.')
+      window.setTimeout(async () => {
+        const video = scannerVideoRef.current
+        if (!video || !scannerStreamRef.current) return
+        video.srcObject = stream
+        await video.play()
+        const detector = new window.BarcodeDetector({ formats: ['qr_code'] })
+        const scan = async () => {
+          if (!scannerStreamRef.current || !video || video.readyState < 2) return
+          try {
+            const codes = await detector.detect(video)
+            if (codes.length && codes[0].rawValue) {
+              await verifyScannedToken(codes[0].rawValue)
+              return
+            }
+          } catch (error) {
+            // Continue scanning while the camera is active.
+          }
+          if (scannerStreamRef.current) window.requestAnimationFrame(scan)
+        }
+        scan()
+      }, 150)
+    } catch (e) {
+      setScannerMessage('Camera access failed. Allow camera permission and try again.')
+    }
+  }
+
+  useEffect(() => () => {
+    if (scannerStreamRef.current) {
+      scannerStreamRef.current.getTracks().forEach(track => track.stop())
+    }
+  }, [])
 
   const loadBookings = async () => {
     try {
@@ -987,8 +1096,8 @@ export default function App() {
 
     {!user ? (
       showAuth ? (
-        <section style={{ ...styles.section, maxWidth: 520, margin: '0 auto' }}>
-          <div style={styles.panel}>
+        <section className="auth-screen" style={{ ...styles.section, maxWidth: 520, margin: '0 auto' }}>
+          <div className="auth-card" style={styles.panel}>
 
             {forgotMode ? (
               <>
@@ -1256,11 +1365,14 @@ export default function App() {
                     </div>
 
                     <div
+                      className="google-button-wrap"
                       ref={googleButtonRef}
                       style={{
                         display: 'flex',
                         justifyContent: 'center',
-                        minHeight: 42
+                        minHeight: 42,
+                        width: '100%',
+                        overflow: 'hidden'
                       }}
                     />
 
@@ -1896,13 +2008,41 @@ export default function App() {
               <button onClick={loadBookings}>Refresh bookings</button>
 
               {bookings.map(b => (
-                <article className="item" key={b.id}>
-                  <div>
-                    {b.parking_name || b.id}
+                <article className="item booking-entry-card" key={b.id}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <b>{b.parking_name || 'Parking reservation'}</b>
+                    <p>{b.parking_address || ''}</p>
                     <p>
                       {b.status} · ₹{b.amount} · Payment: {b.payment_status || 'unknown'}
                     </p>
-                    {b.utr && <small>UTR: {b.utr}</small>}
+                    <small>
+                      {b.start_at ? new Date(b.start_at).toLocaleString() : ''}
+                      {b.end_at ? ` – ${new Date(b.end_at).toLocaleString()}` : ''}
+                    </small>
+                    {b.utr && <p><small>UTR: {b.utr}</small></p>}
+                    {['confirmed', 'checked_in'].includes(b.status) && (
+                      <div style={{ marginTop: 12 }}>
+                        <button
+                          className="primary"
+                          onClick={() => loadBookingQr(b)}
+                          disabled={qrLoadingId === b.id}
+                        >
+                          {qrLoadingId === b.id ? 'Loading entry pass...' : bookingQrUrls[b.id] ? 'Refresh entry QR' : 'View entry QR pass'}
+                        </button>
+                        {bookingQrUrls[b.id] && (
+                          <div className="entry-pass-card" style={{ marginTop: 14, padding: 16, border: '1px solid #dce8df', borderRadius: 14, maxWidth: 360, background: '#f8fbf8' }}>
+                            <h3 style={{ marginTop: 0 }}>EasyPark Entry Pass</h3>
+                            <img src={bookingQrUrls[b.id]} alt={`Entry QR for booking ${b.id}`} style={{ width: 220, maxWidth: '100%', display: 'block', margin: '10px auto' }} />
+                            <p><b>Booking ID:</b> {b.id}</p>
+                            <p><b>Parking:</b> {b.parking_name || '—'}</p>
+                            <p><b>Vehicle:</b> {b.vehicle_type || '—'}</p>
+                            <p><b>Status:</b> {b.status === 'checked_in' ? 'Already checked in' : 'Confirmed'}</p>
+                            <small>Show this QR to the parking attendant at the entrance. It can be used once.</small>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {b.status === 'pending_payment' && <small>Your booking QR will be available after payment verification.</small>}
                   </div>
                 </article>
               ))}
@@ -1991,12 +2131,39 @@ export default function App() {
             </section>
 
             <section className="panel">
+              <h2>Parking entry QR scanner</h2>
+              <p>Refresh bookings before scanning. Only confirmed bookings for your facilities can be checked in.</p>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 14 }}>
+                <button className="primary" onClick={loadBookings}>Refresh owner bookings</button>
+                {!scannerActive ? (
+                  <button onClick={startQrScanner}>Open camera scanner</button>
+                ) : (
+                  <button onClick={stopQrScanner}>Stop scanner</button>
+                )}
+              </div>
+              {scannerActive && (
+                <video ref={scannerVideoRef} muted playsInline style={{ width: 'min(100%, 440px)', display: 'block', borderRadius: 14, background: '#101820' }} />
+              )}
+              {scannerMessage && <div className="notice info" role="status">{scannerMessage}</div>}
+              <label style={{ maxWidth: 520, marginTop: 14 }}>
+                Manual QR token fallback
+                <input value={manualQrToken} onChange={e => setManualQrToken(e.target.value)} placeholder="Paste scanned QR token" />
+              </label>
+              <button className="primary" style={{ marginTop: 10 }} disabled={scannerBusy || !manualQrToken.trim()} onClick={() => verifyScannedToken(manualQrToken)}>
+                {scannerBusy ? 'Verifying...' : 'Verify entry pass'}
+              </button>
+            </section>
+
+            <section className="panel">
               <h2>Owner bookings</h2>
               <button onClick={loadBookings}>Refresh</button>
-
               {bookings.map(b => (
                 <article className="item" key={b.id}>
-                  {b.id} · {b.status} · ₹{b.amount}
+                  <div>
+                    <b>{b.parking_name || 'Parking booking'}</b>
+                    <p>{b.id} · {b.status} · ₹{b.amount}</p>
+                    <small>{b.start_at ? new Date(b.start_at).toLocaleString() : ''}</small>
+                  </div>
                 </article>
               ))}
             </section>

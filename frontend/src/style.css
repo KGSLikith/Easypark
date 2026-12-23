@@ -1,408 +1,211 @@
-```css
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Manrope:wght@500;600;700;800&display=swap');
+
 :root {
-  font-family: Inter, system-ui, Arial, sans-serif;
-  color: #172033;
-  background: #f3f6fb;
+  font-family: 'DM Sans', Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color: #203329;
+  background: #f5f8f5;
   font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-weight: 400;
+  --ep-green: #26734d;
+  --ep-green-dark: #18583a;
+  --ep-green-soft: #eaf4ed;
+  --ep-ink: #203329;
+  --ep-muted: #6b7b70;
+  --ep-border: #e1eae3;
+  --ep-shadow: 0 18px 55px rgba(27, 61, 40, .09);
 }
 
-* {
-  box-sizing: border-box;
+* { box-sizing: border-box; }
+html { min-width: 320px; scroll-behavior: smooth; }
+body { margin: 0; min-width: 320px; min-height: 100vh; background: #f5f8f5; }
+#root { width: 100%; min-height: 100vh; }
+
+button, input, select, textarea { font: inherit; }
+button { transition: background .18s ease, border-color .18s ease, box-shadow .18s ease, transform .18s ease; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 3px solid rgba(38, 115, 77, .23);
+  outline-offset: 2px;
 }
+button:disabled { opacity: .58; cursor: not-allowed; }
 
-body {
-  margin: 0;
-}
-
-main {
-  max-width: 1100px;
-  margin: auto;
-  padding: 24px;
-}
-
-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 18px 22px;
-  background: #102a43;
-  color: white;
-  border-radius: 16px;
-  margin-bottom: 20px;
-}
-
-.brand {
-  font-size: 28px;
-  font-weight: 800;
-}
-
-header small {
-  color: #cbd5e1;
-}
-
-.session {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-}
-
-.panel {
-  background: white;
-  padding: 22px;
-  border-radius: 16px;
-  margin: 18px 0;
-  box-shadow: 0 4px 18px #102a4310;
-}
-
-h1, h2 {
-  margin-top: 0;
-}
-
-.auth {
-  max-width: 460px;
-  margin: 50px auto;
-}
-
-label {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-input, select {
-  padding: 11px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  font: inherit;
-  min-width: 0;
-  width: 100%;
-}
-
-form {
-  display: grid;
-  gap: 12px;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 14px;
-  margin: 14px 0;
-}
-
-button {
-  border: 0;
-  border-radius: 8px;
-  padding: 10px 15px;
-  background: #e2e8f0;
-  color: #102a43;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-button:disabled {
-  opacity: .55;
-  cursor: not-allowed;
-}
-
-button.primary {
-  background: #087e8b;
-  color: white;
-}
-
-.location-button {
-  display: block;
-  width: 100%;
-  margin: 12px 0;
-  padding: 13px;
-  background: #e0f2fe;
-  color: #075985;
-  border: 1px solid #7dd3fc;
-}
-
-.link {
-  color: #087e8b;
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.notice {
-  padding: 13px 16px;
-  border-radius: 10px;
-  margin: 12px 0;
-}
-
-.notice.info {
-  background: #e0f2fe;
-  color: #075985;
-}
-
-.notice.success {
-  background: #dcfce7;
-  color: #166534;
-}
-
-.notice.error {
-  background: #fee2e2;
-  color: #b91c1c;
-}
-
-.map {
-  height: 420px;
-  width: 100%;
-  border-radius: 12px;
-  overflow: hidden;
-  margin: 15px 0;
-}
-
-.leaflet-container {
-  height: 100%;
-  width: 100%;
-  z-index: 1;
-}
-
-.item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 15px;
-  padding: 14px 0;
-  border-top: 1px solid #e2e8f0;
-}
-
-.item p {
-  margin: 5px 0;
-}
-
-.item small, footer {
-  color: #64748b;
-}
-
-.booking-panel {
-  margin-top: 24px;
-  padding: 20px;
-  background: #f8fafc;
-  border: 1px solid #cbd5e1;
-  border-radius: 14px;
-}
-
-.booking-panel h3 {
-  margin-top: 20px;
-}
-
-.slot-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
-  gap: 12px;
-  margin: 15px 0;
-}
-
-.slot {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  padding: 14px 8px;
-  border: 2px solid transparent;
-}
-
-.slot small {
-  font-size: 11px;
-}
-
-.slot.available {
-  background: #dcfce7;
-  color: #166534;
-  border-color: #86efac;
-}
-
-.slot.selected {
-  background: #dbeafe;
-  color: #1d4ed8;
-  border-color: #2563eb;
-}
-
-.slot.booked {
-  background: #fee2e2;
-  color: #991b1b;
-  border-color: #fecaca;
-  cursor: not-allowed;
-}
-
-.booking-actions,
-.admin-actions {
-  display: flex;
-  gap: 12px;
-  margin-top: 18px;
-  flex-wrap: wrap;
-}
-
-.check-label {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-}
-
-.check-label input {
-  width: auto;
-}
-
-footer {
-  text-align: center;
-  padding: 30px;
-}
-
-@media(max-width:600px) {
-  main {
-    padding: 12px;
-  }
-
-  header {
-    align-items: flex-start;
-    gap: 12px;
-    flex-direction: column;
-  }
-
-  .session {
-    flex-wrap: wrap;
-  }
-
-  .item {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .map {
-    height: 300px;
-  }
-
-  .booking-panel {
-    padding: 14px;
-  }
-
-  .slot-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-
-/* ==================================
-   EASY PARK FULL-WIDTH PAGE FIX
-================================== */
-
-html,
-body,
-#root {
-  width: 100%;
-  min-height: 100%;
-  margin: 0;
-}
-
-html,
-body {
-  min-height: 100vh;
-}
-
-body {
-  min-width: 320px;
-  background: #081b2d;
-}
-
-#root {
-  width: 100%;
-  max-width: none;
-  min-height: 100vh;
-  margin: 0;
-  padding: 0;
-}
-
-/* Remove centered 1100px restriction */
+/* Main application shell */
 main {
   width: 100% !important;
   max-width: none !important;
   min-height: 100vh;
   margin: 0 !important;
   padding: 0 !important;
-  border-radius: 0;
+  color: var(--ep-ink) !important;
+  background: #f7faf7;
 }
 
-/* ==================================
-   TEXT VISIBILITY FIX
-================================== */
-
-main {
-  color: #172033 !important;
-}
-
-main .panel,
-main .panel h1,
-main .panel h2,
-main .panel h3,
-main .panel p,
-main .panel label,
-main .panel span,
-main .panel small,
-main .panel strong,
-main .booking-panel {
-  color: #172033 !important;
-}
-
-/* Input and select text */
-input,
-select,
-textarea {
-  color: #172033 !important;
-  background-color: #ffffff;
-}
-
-input::placeholder,
-textarea::placeholder {
-  color: #64748b;
-}
-
-/* Keep buttons readable */
-button {
-  color: #102a43;
-}
-
-button.primary {
-  color: #ffffff;
-}
-
-/* Preserve header text */
+/* Navigation */
 header {
-  color: #ffffff;
+  min-height: 76px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 22px;
+  padding: 15px clamp(18px, 5vw, 76px) !important;
+  margin: 0 !important;
+  color: var(--ep-ink) !important;
+  background: rgba(255,255,255,.96) !important;
+  border: 0;
+  border-bottom: 1px solid var(--ep-border);
+  border-radius: 0 !important;
+  box-shadow: 0 3px 18px rgba(24, 55, 36, .035);
 }
+header .brand { color: var(--ep-green-dark); }
+header small { color: #718076 !important; }
+header a { text-decoration: none; }
+header button { min-height: 42px; }
 
-header small {
-  color: #cbd5e1;
+/* Authentication: compact, centered, and contained */
+.auth-screen {
+  width: 100% !important;
+  max-width: none !important;
+  min-height: calc(100svh - 76px);
+  margin: 0 !important;
+  padding: 22px 16px 26px !important;
+  display: grid;
+  place-items: center;
+  align-content: center;
 }
+.auth-card {
+  width: min(100%, 456px);
+  margin: 0 auto !important;
+  padding: clamp(22px, 3vw, 32px) !important;
+  border: 1px solid #e2ebe4 !important;
+  border-radius: 22px !important;
+  background: #fff !important;
+  box-shadow: 0 20px 65px rgba(31, 68, 44, .11) !important;
+  overflow: hidden;
+}
+.auth-card h1 {
+  color: #203329;
+  font-family: Manrope, 'DM Sans', sans-serif;
+  font-size: clamp(25px, 3vw, 31px) !important;
+  line-height: 1.2;
+  letter-spacing: -.8px;
+}
+.auth-card p { line-height: 1.55 !important; }
+.auth-card form { width: 100%; min-width: 0; }
+.auth-card label { display: flex; flex-direction: column; gap: 5px; color: #34483b; font-size: 13px; font-weight: 700; }
+.auth-card input, .auth-card select {
+  width: 100%; min-width: 0; min-height: 47px;
+  margin-top: 5px !important; padding: 11px 13px !important;
+  border: 1px solid #dce6de !important; border-radius: 10px !important;
+  background: #fbfdfb !important; color: #203329 !important;
+  transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
+}
+.auth-card input:focus, .auth-card select:focus {
+  border-color: #6eaa83 !important;
+  background: #fff !important;
+  box-shadow: 0 0 0 3px rgba(55, 132, 83, .10);
+  outline: none;
+}
+.auth-card button[style] { max-width: 100%; }
+.auth-card form > button {
+  width: 100%; min-height: 48px; border-radius: 11px !important;
+  background: var(--ep-green) !important; color: #fff !important;
+  box-shadow: 0 7px 16px rgba(38, 115, 77, .16);
+}
+.auth-card form > button:hover:not(:disabled) { background: var(--ep-green-dark) !important; transform: translateY(-1px); }
+.auth-card button[ type='button' ] { min-height: 40px; }
+.auth-card > button:first-child { min-height: 38px; padding: 8px 12px !important; }
+.auth-card .google-button-wrap {
+  width: 100% !important;
+  max-width: 100%;
+  min-height: 44px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  overflow: hidden;
+}
+.google-button-wrap > div,
+.google-button-wrap iframe { max-width: 100% !important; }
+.auth-card > p[style*='cursor: pointer'] {
+  margin: 17px 0 0 !important;
+  text-align: center;
+  color: var(--ep-green) !important;
+  font-weight: 700;
+}
+.auth-card > small { display: block; margin-top: 12px; text-align: center; font-size: 11px; }
 
-/* Preserve booking slot status colors */
-.slot.available {
-  color: #166534;
+/* Shared form and dashboard elements */
+.panel {
+  margin: 18px clamp(14px, 4vw, 56px);
+  padding: clamp(18px, 2.5vw, 26px);
+  border: 1px solid var(--ep-border);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 5px 22px rgba(27, 61, 40, .045);
 }
+h1, h2, h3 { color: #203329; }
+input, select, textarea {
+  width: 100%; min-width: 0; padding: 11px 12px;
+  border: 1px solid #d5e0d7; border-radius: 9px;
+  background: #fff; color: #203329;
+}
+input::placeholder, textarea::placeholder { color: #91a096; }
+form { display: grid; gap: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 14px; margin: 14px 0; }
+button {
+  border: 1px solid transparent; border-radius: 9px; padding: 10px 15px;
+  background: #edf3ee; color: #234331; font-weight: 700; cursor: pointer;
+}
+button:hover:not(:disabled) { background: #dfece2; }
+button.primary { background: var(--ep-green); color: #fff; }
+button.primary:hover:not(:disabled) { background: var(--ep-green-dark); }
+.location-button { display: block; width: 100%; margin: 12px 0; padding: 13px; background: #eaf4ed; color: #205b3b; border: 1px solid #c8dfce; }
+.link { color: var(--ep-green); cursor: pointer; font-weight: 700; }
+.notice { padding: 13px 16px; border-radius: 10px; margin: 12px 0; }
+.notice.info { background: #e7f2fa; color: #075985; }
+.notice.success { background: #e4f5e8; color: #166534; }
+.notice.error { background: #fee9e7; color: #a12720; }
+.map { height: 420px; width: 100%; border-radius: 12px; overflow: hidden; margin: 15px 0; }
+.leaflet-container { height: 100%; width: 100%; z-index: 1; }
+.item { display: flex; justify-content: space-between; align-items: center; gap: 15px; padding: 14px 0; border-top: 1px solid #e7eee8; }
+.item p { margin: 5px 0; }
+.item small, footer { color: #718076; }
+.booking-panel { margin-top: 24px; padding: 20px; background: #f7faf7; border: 1px solid #dce7de; border-radius: 14px; }
+.booking-panel h3 { margin-top: 20px; }
+.slot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); gap: 12px; margin: 15px 0; }
+.slot { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 14px 8px; border: 2px solid transparent; }
+.slot small { font-size: 11px; }
+.slot.available { background: #e1f5e7; color: #166534; border-color: #9bd7aa; }
+.slot.selected { background: #e6efff; color: #1d4ed8; border-color: #7da5f7; }
+.slot.booked { background: #feeceb; color: #991b1b; border-color: #f5c5c2; cursor: not-allowed; }
+.booking-actions, .admin-actions { display: flex; gap: 12px; margin-top: 18px; flex-wrap: wrap; }
+.check-label { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.check-label input { width: auto; }
+footer { text-align: center; padding: 30px; }
 
-.slot.selected {
-  color: #1d4ed8;
+@media (max-width: 760px) {
+  header { flex-wrap: wrap; gap: 12px; }
+  header nav { order: 3; width: 100%; justify-content: center; flex-wrap: wrap; gap: 15px !important; }
+  header > div:last-child { margin-left: auto; }
 }
-
-.slot.booked {
-  color: #991b1b;
+@media (max-width: 600px) {
+  .auth-screen { min-height: calc(100svh - 68px); padding: 16px 12px 22px !important; }
+  .auth-card { width: 100%; padding: 21px 18px !important; border-radius: 18px !important; }
+  .auth-card h1 { font-size: 26px !important; }
+  .auth-card form { gap: 12px !important; margin-top: 18px !important; }
+  .auth-card .google-button-wrap { min-height: 42px; }
+  .panel { margin: 14px 12px; padding: 17px; }
+  .item { align-items: flex-start; flex-direction: column; }
+  .map { height: 300px; }
+  .booking-panel { padding: 14px; }
+  .slot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  footer { padding: 22px 14px; }
 }
-
-/* Preserve notification colors */
-.notice.info {
-  color: #075985;
+@media (max-height: 720px) and (min-width: 601px) {
+  .auth-screen { padding-top: 12px !important; padding-bottom: 12px !important; }
+  .auth-card { padding: 20px 26px !important; }
+  .auth-card form { gap: 10px !important; margin-top: 16px !important; }
+  .auth-card input, .auth-card select { min-height: 42px; }
 }
-
-.notice.success {
-  color: #166534;
-}
-
-.notice.error {
-  color: #b91c1c;
-}
-```

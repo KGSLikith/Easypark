@@ -173,6 +173,79 @@ EasyPark Team
         server.send_message(message)
 
 
+def make_booking_qr_png(token: str) -> bytes:
+    """Create the PNG image used by the app and confirmation email."""
+    image = qrcode.make(token)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def send_booking_confirmation_email(
+    email: str,
+    customer_name: str,
+    booking_id: str,
+    parking_name: str,
+    parking_address: str,
+    vehicle_type: str,
+    slot_label: str,
+    start_at: datetime,
+    end_at: datetime,
+    amount: float,
+    qr_png: bytes
+):
+    """Send a confirmed booking pass with the QR image attached."""
+    message = EmailMessage()
+    message["Subject"] = f"EasyPark booking confirmed - {booking_id}"
+    message["From"] = settings.smtp_from or settings.smtp_user
+    message["To"] = email
+    message.set_content(
+        f"""Hello {customer_name},\n\nYour EasyPark parking booking is confirmed.\n\n
+Booking ID: {booking_id}\nParking: {parking_name}\nAddress: {parking_address}\nVehicle: {vehicle_type}\nSlot: {slot_label}\nArrival: {start_at.astimezone(timezone.utc).strftime('%d %b %Y, %I:%M %p UTC')}\nDeparture: {end_at.astimezone(timezone.utc).strftime('%d %b %Y, %I:%M %p UTC')}\nAmount: INR {amount:.2f}\n\nShow the attached QR code to the parking attendant at the entrance. The QR code is valid only for this confirmed booking and can be used once.\n\nRegards,\nEasyPark Team"""
+    )
+    message.add_attachment(
+        qr_png, maintype="image", subtype="png",
+        filename=f"easypark-entry-pass-{booking_id}.png"
+    )
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as server:
+        server.starttls()
+        server.login(settings.smtp_user, settings.smtp_password)
+        server.send_message(message)
+
+
+async def email_booking_pass(booking_id: ObjectId):
+    """Send once, after confirmation. Email failure does not undo a booking."""
+    booking = await db.bookings.find_one({"_id": booking_id, "status": "confirmed"})
+    if not booking or booking.get("confirmation_email_sent"):
+        return False
+    customer = await db.users.find_one({"_id": booking["user_id"]})
+    parking = await db.parking.find_one({"_id": booking["parking_id"]})
+    slot = await db.slots.find_one({"_id": booking["slot_id"]})
+    if not customer or not customer.get("email") or not parking:
+        return False
+    if not all([settings.smtp_host, settings.smtp_user, settings.smtp_password, settings.smtp_from or settings.smtp_user]):
+        return False
+    token = booking.get("qr_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        await db.bookings.update_one({"_id": booking_id, "status": "confirmed", "qr_token": {"$in": [None, ""]}}, {"$set": {"qr_token": token}})
+        booking = await db.bookings.find_one({"_id": booking_id})
+        token = booking.get("qr_token")
+    try:
+        await asyncio.to_thread(
+            send_booking_confirmation_email, customer["email"], customer.get("name", "EasyPark Customer"),
+            str(booking_id), parking.get("name", "Parking facility"), parking.get("address", ""),
+            booking.get("vehicle_type", ""), (slot or {}).get("label", "Assigned slot"),
+            booking["start_at"], booking["end_at"], float(booking.get("amount", 0)),
+            make_booking_qr_png(token)
+        )
+        await db.bookings.update_one({"_id": booking_id}, {"$set": {"confirmation_email_sent": True, "confirmation_email_sent_at": datetime.now(timezone.utc)}})
+        return True
+    except Exception:
+        # The customer can still access the QR in the app; avoid failing confirmation.
+        return False
+
+
 def hash_reset_value(value: str) -> str:
 
     return hmac.new(
@@ -1211,11 +1284,14 @@ async def create_booking(
                 if amount == 0
                 else "pending_payment"
             ),
-            "qr_token": secrets.token_urlsafe(24),
+            "qr_token": (secrets.token_urlsafe(32) if amount == 0 else None),
             "created_at": now
         }
 
         result = await db.bookings.insert_one(booking)
+
+        if booking["status"] == "confirmed":
+            await email_booking_pass(result.inserted_id)
 
         return {
             "id": str(result.inserted_id),
@@ -1400,6 +1476,13 @@ async def decide_payment(
             "Submitted pending payment not found."
         )
 
+    if decision == "approved":
+        await db.bookings.update_one(
+            {"_id": oid(booking_id), "status": "confirmed", "qr_token": None},
+            {"$set": {"qr_token": secrets.token_urlsafe(32)}}
+        )
+        await email_booking_pass(oid(booking_id))
+
     return {
         "status": new_status,
         "payment_status": new_payment_status
@@ -1484,16 +1567,13 @@ async def booking_qr(
             "Booking not found"
         )
 
-    img = qrcode.make(booking["qr_token"])
+    if booking.get("status") not in ["confirmed", "checked_in"] or not booking.get("qr_token"):
+        raise HTTPException(
+            409,
+            "The entry QR is available only after booking confirmation."
+        )
 
-    buffer = io.BytesIO()
-
-    img.save(
-        buffer,
-        format="PNG"
-    )
-
-    buffer.seek(0)
+    buffer = io.BytesIO(make_booking_qr_png(booking["qr_token"]))
 
     return StreamingResponse(
         buffer,
@@ -1528,22 +1608,29 @@ async def verify_booking(
     if booking["status"] != "confirmed":
         raise HTTPException(
             409,
-            "Booking is not confirmable"
+            "This booking is not active or its QR has already been used."
         )
 
-    await db.bookings.update_one(
-        {"_id": booking["_id"]},
-        {
-            "$set": {
-                "status": "checked_in",
-                "checked_in_at": datetime.now(timezone.utc)
-            }
-        }
+    now = datetime.now(timezone.utc)
+    start = make_utc_aware(booking.get("start_at"))
+    end = make_utc_aware(booking.get("end_at"))
+    if not start or not end or now < start - timedelta(minutes=30) or now > end:
+        raise HTTPException(
+            409,
+            "This QR is outside the booking entry window."
+        )
+
+    updated = await db.bookings.find_one_and_update(
+        {"_id": booking["_id"], "owner_id": user["_id"], "status": "confirmed", "qr_token": token},
+        {"$set": {"status": "checked_in", "checked_in_at": now}},
+        return_document=ReturnDocument.AFTER
     )
+    if not updated:
+        raise HTTPException(409, "This QR has already been used.")
 
     return {
         "status": "checked_in",
-        "message": "QR verified"
+        "message": "QR verified. Entry approved."
     }
 
 
