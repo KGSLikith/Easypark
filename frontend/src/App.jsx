@@ -79,6 +79,11 @@ export default function App() {
   const scannerVideoRef = useRef(null)
   const scannerStreamRef = useRef(null)
   const [pending, setPending] = useState([])
+  // Admin facility management
+  const [allFacilities, setAllFacilities] = useState([])
+  const [adminSummary, setAdminSummary] = useState(null)
+  const [facilitiesLoading, setFacilitiesLoading] = useState(false)
+  const [deletingFacilityId, setDeletingFacilityId] = useState('')
   const [locating, setLocating] = useState(false)
   const [locationAccuracy, setLocationAccuracy] = useState(null)
 
@@ -891,11 +896,65 @@ export default function App() {
       })
 
       notify(`Facility ${decision}.`, 'success')
-      await loadPending()
+      await Promise.all([loadPending(), loadAllFacilities(), loadAdminSummary()])
     } catch (e) {
       notify(apiError(e), 'error')
     }
   }
+
+  // Admin can inspect every facility, regardless of approval status.
+  const loadAllFacilities = async () => {
+    setFacilitiesLoading(true)
+    try {
+      const r = await api.get('/admin/parking')
+      setAllFacilities(Array.isArray(r.data) ? r.data : [])
+    } catch (e) {
+      notify(apiError(e), 'error')
+    } finally {
+      setFacilitiesLoading(false)
+    }
+  }
+
+  const loadAdminSummary = async () => {
+    try {
+      const r = await api.get('/admin/summary')
+      setAdminSummary(r.data)
+    } catch (e) {
+      notify(apiError(e), 'error')
+    }
+  }
+
+  const deleteFacility = async parking => {
+    const facilityName = parking.name || 'this parking facility'
+    const confirmed = window.confirm(
+      `Are you sure you want to permanently delete "${facilityName}"?\n\nIts parking slots will also be deleted. This action cannot be undone.\n\nFacilities with active bookings cannot be deleted.`
+    )
+    if (!confirmed) return
+
+    setDeletingFacilityId(parking.id)
+    try {
+      const r = await api.delete(`/admin/parking/${parking.id}`)
+      notify(r.data?.message || 'Parking facility deleted successfully.', 'success')
+      await Promise.all([loadAllFacilities(), loadAdminSummary(), loadPending()])
+    } catch (e) {
+      // HTTP 409 is returned by the backend when active bookings prevent deletion.
+      notify(apiError(e), 'error')
+    } finally {
+      setDeletingFacilityId('')
+    }
+  }
+
+  useEffect(() => {
+    if (user?.role === 'admin') {
+      loadAllFacilities()
+      loadAdminSummary()
+      loadPending()
+      loadPendingPayments()
+    } else {
+      setAllFacilities([])
+      setAdminSummary(null)
+    }
+  }, [user?.role])
 
   const navigateLandingSection = sectionId => event => {
     event.preventDefault()
@@ -2173,6 +2232,79 @@ export default function App() {
         {/* ADMIN DASHBOARD */}
         {user.role === 'admin' && (
           <>
+            <section className="panel">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <div>
+                  <h2 style={{ marginBottom: 6 }}>Admin overview</h2>
+                  <p style={{ margin: 0, color: '#718078' }}>Monitor users, parking facilities and reservations.</p>
+                </div>
+                <button onClick={() => { loadAdminSummary(); loadAllFacilities(); loadPending(); loadPendingPayments() }}>Refresh dashboard</button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12, marginTop: 18 }}>
+                {[
+                  ['Users', adminSummary?.users ?? '—'],
+                  ['All facilities', adminSummary?.parking_total ?? allFacilities.length],
+                  ['Pending facilities', adminSummary?.parking_pending ?? pending.length],
+                  ['Bookings', adminSummary?.bookings ?? '—']
+                ].map(([label, value]) => (
+                  <div key={label} style={{ padding: 16, borderRadius: 12, background: '#f2f7f3', border: '1px solid #e0eae2' }}>
+                    <div style={{ fontSize: 13, color: '#718078' }}>{label}</div>
+                    <strong style={{ display: 'block', fontSize: 25, marginTop: 5 }}>{value}</strong>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="panel">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <div>
+                  <h2 style={{ marginBottom: 5 }}>Manage all parking facilities</h2>
+                  <p style={{ margin: 0, color: '#718078' }}>View approved, pending and rejected facilities. Admin can permanently remove a facility.</p>
+                </div>
+                <button onClick={loadAllFacilities} disabled={facilitiesLoading}>
+                  {facilitiesLoading ? 'Loading...' : 'Refresh facilities'}
+                </button>
+              </div>
+
+              {facilitiesLoading && <p>Loading parking facilities...</p>}
+              {!facilitiesLoading && allFacilities.length === 0 && (
+                <p style={{ color: '#718078', marginTop: 18 }}>No parking facilities found.</p>
+              )}
+
+              {allFacilities.map(p => {
+                const status = String(p.status || p.approval_status || 'unknown').toLowerCase()
+                const statusColor = status === 'approved' ? '#16794b' : status === 'pending' ? '#9a6700' : status === 'rejected' ? '#b42318' : '#52616b'
+                return (
+                  <article className="item" key={p.id}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
+                        <b>{p.name || 'Unnamed facility'}</b>
+                        <span style={{ fontSize: 12, fontWeight: 700, textTransform: 'capitalize', color: statusColor, background: `${statusColor}14`, padding: '4px 9px', borderRadius: 20 }}>{status}</span>
+                      </div>
+                      <p>{p.address || 'Address not provided'}</p>
+                      <small>Facility ID: {p.id}</small>
+                      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 7, color: '#718078', fontSize: 13 }}>
+                        <span>{p.supports_car ? 'Cars' : ''}{p.supports_car && p.supports_bike ? ' · ' : ''}{p.supports_bike ? 'Two-wheelers' : ''}</span>
+                        <span>{p.free_parking ? 'Free parking' : `₹${Number(p.price_per_hour || 0).toFixed(2)} / hour`}</span>
+                        {p.created_at && <span>Added: {new Date(p.created_at).toLocaleDateString()}</span>}
+                      </div>
+                    </div>
+                    <div className="admin-actions" style={{ alignItems: 'center' }}>
+                      <button
+                        className="danger"
+                        onClick={() => deleteFacility(p)}
+                        disabled={deletingFacilityId === p.id}
+                        title="Permanently delete this parking facility"
+                      >
+                        {deletingFacilityId === p.id ? 'Deleting...' : 'Delete facility'}
+                      </button>
+                    </div>
+                  </article>
+                )
+              })}
+              <p style={{ color: '#718078', fontSize: 13, marginTop: 12 }}>Note: A facility with pending payment, confirmed, or checked-in bookings cannot be deleted. Resolve those bookings first.</p>
+            </section>
+
             <section className="panel">
               <h2>Pending facilities</h2>
               <button onClick={loadPending}>Load pending facilities</button>
